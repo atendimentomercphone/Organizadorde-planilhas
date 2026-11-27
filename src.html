@@ -2191,8 +2191,20 @@ async function slackMention(mcp,name){/* acha o usuário no Slack pelo nome e de
 function slackText(h,who){const d=h.drive&&h.drive.url;
   return ['✅ **Importado com sucesso**',`**Empresa:** ${h.empresa}${(h.unitId||(h.cc&&h.cc.storeId))?' · ID da loja '+(h.unitId||h.cc.storeId):''}`,`**Planilha:** ${h.tipoNome} · ${h.arquivo}`,((h.cc&&h.cc.requestedBy)?`**Enviado ao CC por:** ${who||h.cc.requestedBy}`:''),((h.responsavel||h.ownerName)?`**Responsável:** ${h.responsavel||h.ownerName}`:''),`**Registros:** ${INT(h.registros||0)}${h.valor==null?'':' · **Valor:** '+BRL(h.valor)}`,d?`**Drive:** ${d}`:'**Drive:** planilha ainda não enviada ao Drive',(h._recibo?`**Recibo (PDF):** ${h._recibo}`:''),`**Confirmado em:** ${fdt(new Date().toISOString())}`].filter(Boolean).join('\n')}
 function ccByEmpresa(emp){const n=norm(emp||'');if(!n)return null;const l=(S.cc||[]).filter(x=>!ccResolved(x));const m=l.filter(x=>norm(x.storeName||'')===n||norm(x.storeName||'').includes(n)||n.includes(norm(x.storeName||'x')));return m.length===1?m[0]:null}
-async function markCC(mcp,req,names,last){
+S.ccAtt=S.ccAtt||{};
+async function ccAttachDrive(mcp,req,drv){
+  const url=drv&&drv.url;if(!url||!req||!req.storeId)return {ok:false,t:''};const sid=String(req.storeId),key=sid+'|'+url;
+  if(S.ccAtt[key])return {ok:true,t:'Pasta do Drive já anexada no card da loja no Customer Center.'};
+  const tok=r=>{const m=JSON.stringify(r||{}).match(/confirmation_token\\?"\s*:\s*\\?"([^"\\]+)/);return m&&m[1]};
+  try{const l=await mcp.callTool(CC,'cc_call',{tool:'attachments_list_attachments',args:{subjectType:'store',subjectId:sid,category:'documento_migracao'}});
+    const arr=(payloadOf(l)||{}).data||payloadOf(l)||[];if(Array.isArray(arr)&&arr.some(a=>a&&a.url===url)){S.ccAtt[key]=1;return {ok:true,t:'Pasta do Drive já estava anexada no card da loja no Customer Center.'}}}catch(e){}
+  const a={subjectType:'store',subjectId:sid,storeId:sid,title:'Planilhas organizadas - '+(req.storeName||'loja'),url,category:'documento_migracao',description:'Planilhas de importação e relatório gerados pelo Organizador Mercadophone.'};
+  try{let w=await mcp.callTool(CC,'cc_call',{tool:'attachments_create_attachment',args:a});const t=tok(w);if(t)w=await mcp.callTool(CC,'cc_call',{tool:'attachments_create_attachment',args:Object.assign({},a,{confirmation_token:t})});
+    S.ccAtt[key]=1;return {ok:true,t:'Pasta do Drive anexada no card da loja no Customer Center (Documentos de migração).'}}
+  catch(e){return {ok:false,t:'Não consegui anexar a pasta do Drive no Customer Center ('+((e&&e.code)||'erro')+'); anexe manualmente.'}}}
+async function markCC(mcp,req,names,last,drv){
   const out=[];let ok=true;
+  try{const at=await ccAttachDrive(mcp,req,drv);if(at.t)out.push(at.t)}catch(e){}
   try{const m=await markFiles(mcp,req,names);out.push(m.t);if(!m.ok&&!/Nenhum arquivo pendente/.test(m.t))ok=false}catch(e){ok=false;out.push('Não consegui marcar os arquivos no Customer Center ('+((e&&e.code)||'erro')+')')}
   if(last!==false){const c=await ccAdvance('conferencia',req);if(c.t)out.push(c.t);else if(c.skip)out.push('Pedido já está em "Conferência com o cliente" no Customer Center.');if(!c.ok)ok=false;out.push('Quando o cliente confirmar, conclua o pedido no Customer Center.')}
   else{const c=await ccAdvance('em_andamento',req);if(c.t)out.push(c.t);out.push('Pedido segue aberto: ainda há planilhas desta loja para confirmar.')}
@@ -2252,7 +2264,7 @@ async function confirmImport(id,known){
       await mcp.callTool(SLACK,'slack_send_message',{[a.c]:ch,[a.t]:slackText(h.cc||!who?h:Object.assign({},h,{cc:{requestedBy:who}}),who)});sent.push(c.n)}catch(e){if(e&&e.code==='channel_not_found'){try{localStorage.removeItem(c.k)}catch(x){}}fail.push('#'+c.n+': '+(e&&e.code==='channel_not_found'?e.message:slackErr(e)))}}
     if(a&&who){const um=/^<@(U[A-Z0-9]+)>$/.exec(who);if(um){try{await mcp.callTool(SLACK,'slack_send_message',{[a.c]:um[1],[a.t]:slackText(h,who)});sent.push('@privado')}catch(e){fail.push('privado: '+slackErr(e))}}else fail.push('privado: não achei "'+who+'" no Slack com certeza')}ok=sent.length>0;slackSent=sent;if(fail.length)msg=fail.join(' | ')}
   let ccT='',ccOk=null;const ccLast=S.allBusy?S.ccLast!==false:pendQ().length<=1;const req=h.cc||S.ccReq||ccByEmpresa(h.empresa),names=(h.ccNames||(S.srcs||[]).map(x=>x.name));
-  if(req&&mcp){try{const m=await markCC(mcp,req,names,ccLast);ccOk=m.ok;ccT=' '+m.t}catch(e){ccOk=false;ccT=' Não consegui marcar no Customer Center ('+((e&&e.code)||'erro')+'); marque manualmente.'}}
+  if(req&&mcp){try{const m=await markCC(mcp,req,names,ccLast,h.drive);ccOk=m.ok;ccT=' '+m.t}catch(e){ccOk=false;ccT=' Não consegui marcar no Customer Center ('+((e&&e.code)||'erro')+'); marque manualmente.'}}
   if(ok&&req&&mcp){try{const m=await markSlack(mcp,req,h.empresa);ccT+=' '+m.t}catch(e){ccT+=' Não consegui marcar o pedido no Slack ('+((e&&e.code)||'erro')+'); marque manualmente.'}}
   if(ok&&ccOk&&req&&(S.batch||[]).length){S.batch=S.batch.filter(v=>v!==String(req.storeId));S.batchNext=true}
   if(ok){const rec=Object.assign({},h,{importado:{em:new Date().toISOString(),slack:'ok',canal:slackSent.join(', '),cc:ccOk===null?null:ccOk?'ok':'falhou'}});delete rec.id;await saveHist(id,rec);if(ccOk)S.ccReq=null}
@@ -2699,7 +2711,7 @@ function errFromErp(er){let n=0;const KL={longo:'texto longo demais',inteiro:'pr
   if(n){errSave().then(()=>renderErr())}return n}
 
 const MANUAL_URL='https://claude.ai/artifact/9rCM85SPDDDJFyJRrBFEE9';
-const PROC_VER='v145 · 27/11/2026';
+const PROC_VER='v146 · 27/11/2026';
 const PROC=[
  ['Visão geral do fluxo',`<p>O painel recebe a planilha do cliente, reconhece o tipo, ajusta para o padrão dos modelos do MercadoPhone e mostra o que mudou. O processamento acontece no seu navegador; nada vai ao ERP sozinho.</p><p><b>Arquivo → Tipo e colunas → Antes e depois → Exportar e registrar.</b> O <b>Jarvis</b> (a bola flutuante no canto da tela) analisa a planilha assim que ela é carregada e reúne verificação, relatório e conferência de valores.</p>`],
  ['1. Arquivo',`<ol><li>Preencha <b>Empresa</b>, <b>ID da loja (Unit ID)</b>, <b>Responsável</b> e <b>Sistema de origem</b>. Se a loja veio da Fila do CC, já vêm preenchidos.</li><li>Suba a planilha (.xlsx, .xls, .csv, .pdf com texto, .ods, .dbf, .dat ou .zip). No .zip o painel lista todas as planilhas antes de processar.</li><li>Em <b>Preparar dados</b>, escolha o que fazer com repetidas, canceladas e faixa de datas, e as regras da empresa (forma de pagamento e vendedor padrão). <b>Salvar perfil desta empresa</b> reaproveita nas próximas.</li></ol>`],
